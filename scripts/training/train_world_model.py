@@ -1,0 +1,204 @@
+"""Train either world model on the frozen features and save resumable checkpoints."""
+
+import argparse
+import fcntl
+from pathlib import Path
+from time import perf_counter
+
+import torch
+from torch.utils.data import DataLoader
+
+from scripts.common import DEFAULT_CONFIG, load_config, sha256_file, write_json
+from scripts.dataset.split_dataset import feature_root, read_json
+from .training_data import TrajectoryBatchSampler, WAMDataset
+from .world_models import WorldModel, prediction_error
+
+
+CHECKPOINT_SCHEMA = "wam-0.1-world-model-v1"
+
+
+def training_root(config):
+    return Path(config["training"]["output_dir"]).expanduser().resolve()
+
+
+def feature_identity(root):
+    split = sha256_file(root / "train_val_split.json")
+    action_stats = read_json(root / "action_stats.json")
+    if action_stats["split_sha256"] != split:
+        raise ValueError("Action scales must match this train/validation split. Run action-stats again.")
+    return {"split_sha256": split, "action_stats_sha256": sha256_file(root / "action_stats.json")}, action_stats
+
+
+def choose_device():
+    return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def precision(device):
+    return torch.autocast(device.type, dtype=torch.bfloat16,
+                          enabled=device.type == "cuda" and torch.cuda.is_bf16_supported())
+
+
+def to_device(batch, device):
+    return {key: tensor.to(device, non_blocking=True) for key, tensor in batch.items()}
+
+
+def inputs(batch, level):
+    prefix = "input" if level == 0 else "start"
+    return batch[f"{prefix}_global"], batch[f"{prefix}_spatial"]
+
+
+def model_loss(model, batch, rollout_weight):
+    level = model.level
+    action = batch["action" if level == 0 else "action_chunk"]
+    context = (batch["camera_ids"], batch["source_id"])
+    prediction = model(*inputs(batch, level), action, *context)
+    loss = prediction_error(prediction, (batch["target_global"], batch["target_spatial"])).mean()
+    if "rollout_actions" in batch:
+        mask = batch["rollout_valid"]
+        rollout_loss = loss.new_zeros(())
+        for step in range(mask.shape[1]):
+            prediction = model(*prediction, batch["rollout_actions"][:, step], *context)
+            target = batch["rollout_global"][:, step], batch["rollout_spatial"][:, step]
+            rollout_loss += (prediction_error(prediction, target) * mask[:, step]).sum()
+        loss = loss + rollout_weight * rollout_loss / mask.sum().clamp_min(1)
+    return loss
+
+
+def save_checkpoint(path, identity, model, optimizer, cursor):
+    temporary = path.with_suffix(".pt.partial")
+    torch.save({
+        "identity": identity,
+        "model": model.state_dict(),
+        "optimizer": optimizer.state_dict(),
+        "cursor": cursor.copy(),
+    }, temporary)
+    temporary.replace(path)
+
+
+def train(args, config, directory):
+    settings = config["training"]
+    root = feature_root(config)
+    data_id, action_stats = feature_identity(root)
+    level = args.level
+    batch_size = args.batch_size or settings["batch_size"]
+    rollout_steps = settings["rollout_steps"] if level == 0 else 1
+    dataset = WAMDataset(root, "train", level, context=True, rollout_steps=rollout_steps)
+    sampler = TrajectoryBatchSampler(dataset, batch_size, shuffle=True, seed=settings["seed"])
+    batches_per_epoch = len(sampler)
+    device = choose_device()
+    if args.require_cuda and device.type != "cuda":
+        raise RuntimeError("The smoke test requires CUDA.")
+    loader = DataLoader(dataset, batch_sampler=sampler, num_workers=0, pin_memory=device.type == "cuda")
+    torch.manual_seed(settings["seed"])
+    model = WorldModel(level, settings["model"], action_stats, args.action_free).to(device)
+    model.train()
+    optimizer = torch.optim.AdamW(
+        model.parameters(), lr=settings["learning_rate"], weight_decay=settings["weight_decay"],
+    )
+    identity = {
+        "schema": CHECKPOINT_SCHEMA, "level": level, "action_free": args.action_free,
+        "data": data_id, "model": settings["model"], "batch_size": batch_size,
+        "seed": settings["seed"], "learning_rate": settings["learning_rate"],
+        "weight_decay": settings["weight_decay"], "rollout_steps": rollout_steps,
+        "rollout_weight": settings["rollout_weight"],
+    }
+    checkpoint_path = directory / "latest.pt"
+    cursor = {"steps": 0, "epoch": 0, "next_batch": 0, "samples": 0, "last_loss": None}
+    if args.resume:
+        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+        if checkpoint["identity"] != identity:
+            raise ValueError("Checkpoint configuration or training data differs from this run.")
+        model.load_state_dict(checkpoint["model"])
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        cursor = checkpoint["cursor"]
+        del checkpoint
+        print(f"Resumed at step {cursor['steps']}, epoch {cursor['epoch']}, batch {cursor['next_batch']}")
+    elif checkpoint_path.exists():
+        raise FileExistsError("A checkpoint already exists. Pass --resume or choose a new run name.")
+    if cursor["steps"] > args.steps:
+        raise ValueError("--steps is the total target and must be at least the saved step.")
+
+    parameters = sum(parameter.numel() for parameter in model.parameters())
+    gpu_name = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
+    print(f"Level {level} | {parameters:,} parameters | {gpu_name} | batch {batch_size} | rollout {rollout_steps}")
+    start = perf_counter()
+    starting_step, starting_samples = cursor["steps"], cursor["samples"]
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    stop = False
+    while cursor["steps"] < args.steps and not stop:
+        sampler.set_epoch(cursor["epoch"], cursor["next_batch"])
+        for batch in loader:
+            if args.max_seconds and perf_counter() - start >= args.max_seconds:
+                stop = True
+                break
+            batch = to_device(batch, device)
+            optimizer.zero_grad(set_to_none=True)
+            with precision(device):
+                loss = model_loss(model, batch, settings["rollout_weight"])
+            if not torch.isfinite(loss):
+                raise FloatingPointError("Training produced a non-finite loss.")
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
+            optimizer.step()
+
+            cursor["steps"] += 1
+            cursor["next_batch"] += 1
+            cursor["samples"] += len(batch["source_id"])
+            cursor["last_loss"] = loss.item()
+            if cursor["next_batch"] == batches_per_epoch:
+                cursor["epoch"] += 1
+                cursor["next_batch"] = 0
+            step = cursor["steps"]
+            if step == starting_step + 1 or step % args.log_every == 0 or step == args.steps:
+                print(f"step {step:,}/{args.steps:,} | loss {cursor['last_loss']:.6f}")
+            if step % args.checkpoint_every == 0:
+                save_checkpoint(checkpoint_path, identity, model, optimizer, cursor)
+            if step >= args.steps:
+                break
+    save_checkpoint(checkpoint_path, identity, model, optimizer, cursor)
+    elapsed = perf_counter() - start
+    write_json(directory / "training_report.json", {
+        "level": level, "device": gpu_name, "parameters": parameters, "cursor": cursor,
+        "new_steps": cursor["steps"] - starting_step, "elapsed_seconds": round(elapsed, 3),
+        "samples_per_second": round((cursor["samples"] - starting_samples) / elapsed, 2),
+        "peak_allocated_mib": round(torch.cuda.max_memory_allocated(device) / 1024**2, 1) if device.type == "cuda" else None,
+        "stopped_at_deadline": stop,
+    })
+    print(f"Saved {checkpoint_path}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
+    parser.add_argument("--level", type=int, choices=(0, 1), required=True)
+    parser.add_argument("--steps", type=int, required=True, help="Total optimizer steps, including previous runs.")
+    parser.add_argument("--run", required=True, help="Name for this experiment's output folder.")
+    parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--action-free", action="store_true", help="Train the action-free comparison model.")
+    parser.add_argument("--checkpoint-every", type=int, default=250)
+    parser.add_argument("--log-every", type=int, default=50)
+    parser.add_argument("--max-seconds", type=float, help="Time limit for this invocation.")
+    parser.add_argument("--require-cuda", action="store_true")
+    args = parser.parse_args()
+    if (min(args.steps, args.checkpoint_every, args.log_every) < 1
+            or (args.batch_size is not None and args.batch_size < 1)
+            or (args.max_seconds is not None and args.max_seconds <= 0)):
+        parser.error("Steps, checkpoint interval, batch size, and time limit must be positive.")
+    if Path(args.run).name != args.run or args.run in ("", ".", ".."):
+        parser.error("--run must be a single directory name.")
+    config, _ = load_config(args.config)
+    variant = f"level_{args.level}" + ("_action_free" if args.action_free else "")
+    directory = training_root(config) / args.run / variant
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / ".training.lock").open("a") as lock:
+        try:    
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise SystemExit(f"Training is already running in {directory}.") from error
+        train(args, config, directory)
+
+
+if __name__ == "__main__":
+    main()

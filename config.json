@@ -1,0 +1,45 @@
+{
+  "work_root": "~/wam-0.1",
+  "dataset": {
+    "repo_id": "atomctrl/wam-0.1",
+    "revision": "a060fadbc94e46acbcbe66c3b27c8fe539b26909",
+    "download_workers": 2,
+    "disk_reserve_gib": 15,
+    "shards": [
+      "door-random.tar", "lift-normal.tar", "normal-Door.tar",
+      "normal-NutAssemblySquare.tar", "normal-PickPlaceBread.tar",
+      "normal-PickPlaceCan.tar", "normal-PickPlaceCereal.tar",
+      "normal-PickPlaceMilk.tar", "normal-PickPlaceSingle.tar",
+      "normal-Stack.tar", "normal-Wipe.tar", "normal-robocasa.tar",
+      "random-Lift.tar", "random-NutAssemblySquare.tar",
+      "random-PickPlaceBread.tar", "random-PickPlaceCan.tar",
+      "random-PickPlaceCereal.tar", "random-PickPlaceMilk.tar",
+      "random-PickPlaceSingle.tar", "random-Stack.tar", "random-Wipe.tar"
+    ]
+  },
+  "model": {
+    "name": "dinov2_vits14",
+    "repository": "https://github.com/facebookresearch/dinov2.git",
+    "smoke_test_image_size": 224,
+    "smoke_test_batch_size": 4
+  },
+  "benchmark": {
+    "feature_root": "/mnt/c/Users/adity/wam-0.1-features",
+    "batch_images": 32,
+    "shards": ["lift-normal.tar", "random-Lift.tar", "normal-robocasa.tar"]
+  },
+  "encoding": {
+    "output_dir": "/mnt/c/Users/adity/wam-0.1-features/dinov2_vits14",
+    "batch_images": 32
+  },
+  "training": {
+    "output_dir": "/mnt/c/Users/adity/wam-0.1-features/training",
+    "model": {"width": 320, "depth": 4, "heads": 5, "chunk_width": 160},
+    "batch_size": 8,
+    "seed": 42,
+    "learning_rate": 0.0003,
+    "weight_decay": 0.01,
+    "rollout_steps": 3,
+    "rollout_weight": 0.5
+  }
+}
