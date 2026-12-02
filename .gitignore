@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv*/
+raw/
+features/
+models/
+third_party/
+reports/
+logs/
+.cache/
+*.partial
+*.tar
+*.pt
+*.pth

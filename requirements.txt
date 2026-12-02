@@ -1,0 +1,6 @@
+# CUDA PyTorch is installed separately by setup_env.sh.
+huggingface_hub>=0.34,<2
+numpy>=1.26,<3
+Pillow>=10,<13
+tqdm>=4.66,<5
+psutil>=5.9,<8
