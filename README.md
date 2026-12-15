@@ -1,4 +1,4 @@
-# WAM-0.1 Training 
+# WAM-0.1 Training ^_^
 
 This branch contains the code for training two world models on embeddings. The `encoding` branch contains the code that creates those embeddings from the raw dataset.
 
