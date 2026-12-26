@@ -14,7 +14,7 @@ We use DINOv2 to encode observations from three different camera angles. These e
 
 **Level 1** takes eight consecutive actions and predicts the observation at the end of that sequence.
 
-Both models predict changes in the encoded representations. Together, they have approximately 11 million trainable parameters.
+Both models predict changes in the encoded representations. The original pair has 11.4 million trainable parameters. We scaled the pair to 32 million, then added a version with 41.8 million that uses the action to guide every transformer block.
 
 <img width="3960" height="512" alt="image" src="https://github.com/user-attachments/assets/62b8da0c-cb67-48ef-bdfb-557e30d1adbb" />
 
@@ -37,9 +37,11 @@ The dataset is publicly available on Hugging Face.
 
 ## Progress
 
-The dataset and encoding are complete. Both models have been implemented and tested locally. Full training and evaluation are still pending.
+We've encoded and checked all 1,826 trajectories. Both levels passed short training runs on an RTX 4060, including saving and resuming from checkpoints.
 
-We're currently working on scaling the architecture to around 32 million parameters and exploring better ways to incorporate actions and physical state information into the model.
+We can now give more weight to parts of the scene that change and train the models to predict joint movement. Level 1 can also learn from eight Level 0 steps when they give a better prediction of the final observation.
+
+Next we'll benchmark on RunPod, train all three versions and compare them on held-out trajectories.
 
 This release is called Preview because we want to understand how well this approach scales before investing in larger datasets, better simulations and more compute.
 
