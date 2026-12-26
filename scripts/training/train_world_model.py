@@ -73,7 +73,8 @@ def model_loss(model, batch, rollout_weight):
 def build_model(level, settings, stats, action_free, modular):
     if modular and not action_free:
         if level == 0:
-            return Level0(stats, settings["width"], settings["depth"], settings["heads"])
+            return Level0(stats, settings["width"], settings["depth"], settings["heads"],
+                          adaptive=settings.get("adaptive", False))
         return Level1(stats, **settings)
     return WorldModel(level, settings, stats, action_free)
 
@@ -85,6 +86,8 @@ def train(args, config, directory):
     level = args.level
     if args.scaled:
         settings = dict(settings, model=settings["scaled"][f"level_{level}"])
+    if args.adaptive:
+        settings = dict(settings, model=dict(settings["model"], adaptive=True))
     batch_size = args.batch_size or settings["batch_size"]
     rollout_steps = settings["rollout_steps"] if level == 0 else 1
     modular = args.schedule_steps is not None
@@ -197,7 +200,10 @@ def main():
     parser.add_argument("--max-seconds", type=float, help="Time limit for this invocation.")
     parser.add_argument("--require-cuda", action="store_true")
     parser.add_argument("--scaled", action="store_true", help="Use the larger per-level model settings.")
+    parser.add_argument("--adaptive", action="store_true", help="Condition each transformer block on the encoded action.")
     args = parser.parse_args()
+    if args.adaptive and (args.schedule_steps is None or args.action_free):
+        parser.error("--adaptive requires --schedule-steps and an action-conditioned model")
     if args.scaled and args.schedule_steps is None:
         parser.error("--scaled requires --schedule-steps")
     if args.schedule_steps is not None and args.schedule_steps < max(2, args.steps):

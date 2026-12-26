@@ -10,7 +10,7 @@ from .prediction_head import PredictionHead
 
 class Level0(nn.Module):
 
-    def __init__(self, stats, width=320, depth=4, heads=5):
+    def __init__(self, stats, width=320, depth=4, heads=5, adaptive=False):
         super().__init__()
 
         self.level = 0
@@ -25,7 +25,7 @@ class Level0(nn.Module):
         self.conditioning = Conditioning(hidden_dim=width)
 
         #transformer
-        self.backbone = TransformerBackbone(hidden_dim=width, heads=heads, depth=depth)
+        self.backbone = TransformerBackbone(hidden_dim=width, heads=heads, depth=depth, adaptive=adaptive)
 
         #prediction head
         self.head = PredictionHead(hidden_dim=width)
@@ -83,7 +83,7 @@ class Level0(nn.Module):
             source_ids
         )
 
-        encoded = self.backbone(tokens)
+        encoded = self.backbone(tokens, action)
 
         #predict
         future_global, future_spatial = self.head(
