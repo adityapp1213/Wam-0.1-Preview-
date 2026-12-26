@@ -71,10 +71,10 @@ def model_loss(model, batch, rollout_weight):
 
 
 def build_model(level, settings, stats, action_free, modular):
-    if modular and settings != {"width": 320, "depth": 4, "heads": 5, "chunk_width": 160}:
-        raise ValueError("Modular models require the default WAM architecture")
     if modular and not action_free:
-        return Level0(stats) if level == 0 else Level1(stats)
+        if level == 0:
+            return Level0(stats, settings["width"], settings["depth"], settings["heads"])
+        return Level1(stats, **settings)
     return WorldModel(level, settings, stats, action_free)
 
 
@@ -83,6 +83,8 @@ def train(args, config, directory):
     root = feature_root(config)
     data_id, action_stats = feature_identity(root)
     level = args.level
+    if args.scaled:
+        settings = dict(settings, model=settings["scaled"][f"level_{level}"])
     batch_size = args.batch_size or settings["batch_size"]
     rollout_steps = settings["rollout_steps"] if level == 0 else 1
     modular = args.schedule_steps is not None
@@ -194,7 +196,10 @@ def main():
     parser.add_argument("--log-every", type=int, default=50)
     parser.add_argument("--max-seconds", type=float, help="Time limit for this invocation.")
     parser.add_argument("--require-cuda", action="store_true")
+    parser.add_argument("--scaled", action="store_true", help="Use the larger per-level model settings.")
     args = parser.parse_args()
+    if args.scaled and args.schedule_steps is None:
+        parser.error("--scaled requires --schedule-steps")
     if args.schedule_steps is not None and args.schedule_steps < max(2, args.steps):
         parser.error("Schedule length must cover the requested steps and be at least two.")
     if (min(args.steps, args.checkpoint_every, args.log_every) < 1

@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="760" viewBox="0 0 1600 760" role="img" aria-labelledby="title desc">
+<title id="title">WAM-0.1 Preview · Scaled architecture</title>
+<desc id="desc">Frozen DINOv2 features feed two independent predictors. Level 0 uses one action. Level 1 uses eight ordered actions. Each predicts a change added to the current features.</desc>
+<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#4481da"/></marker></defs>
+<rect width="1600" height="760" fill="#f5f9ff"/>
+<g font-family="Arial, sans-serif"><text x="44" y="66" text-anchor="start" font-size="42" font-weight="700" fill="#102e58">WAM-0.1 Preview</text>
+<text x="1556" y="62" text-anchor="end" font-size="25" font-weight="700" fill="#1556ae">Scaled architecture   /   31.96M trainable parameters</text>
+<rect x="408" y="107" width="1148" height="231" rx="18" fill="#e6f0ff" stroke="#d3e5ff" stroke-width="2"/>
+<text x="436" y="152" text-anchor="start" font-size="26" font-weight="700" fill="#124f9e">LEVEL 0   /   One step</text>
+<text x="1526" y="152" text-anchor="end" font-size="22" font-weight="400" fill="#36577f">19.88M parameters</text>
+<rect x="436" y="185" width="298" height="118" rx="18" fill="#fff" stroke="#a5c6f3" stroke-width="2"/>
+<text x="585" y="239" text-anchor="middle" font-size="25" font-weight="700" fill="#102e58">Action encoder</text>
+<text x="585" y="273" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">1 × 7D action</text>
+<rect x="796" y="185" width="348" height="118" rx="18" fill="#1459bf" stroke="#1459bf" stroke-width="2"/>
+<text x="970" y="239" text-anchor="middle" font-size="25" font-weight="700" fill="white">Transformer</text>
+<text x="970" y="273" text-anchor="middle" font-size="21" font-weight="400" fill="#e1efff">6 blocks  ·  512 wide  ·  8 heads</text>
+<rect x="1206" y="185" width="320" height="118" rx="18" fill="#fff" stroke="#a5c6f3" stroke-width="2"/>
+<text x="1366" y="239" text-anchor="middle" font-size="25" font-weight="700" fill="#102e58">Residual prediction</text>
+<text x="1366" y="273" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">Features at t + 1</text>
+<path d="M734 244h59" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M1144 244h59" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<rect x="408" y="361" width="1148" height="231" rx="18" fill="#e6f0ff" stroke="#d3e5ff" stroke-width="2"/>
+<text x="436" y="406" text-anchor="start" font-size="26" font-weight="700" fill="#124f9e">LEVEL 1   /   Eight steps</text>
+<text x="1526" y="406" text-anchor="end" font-size="22" font-weight="400" fill="#36577f">12.09M parameters</text>
+<rect x="436" y="439" width="298" height="118" rx="18" fill="#fff" stroke="#a5c6f3" stroke-width="2"/>
+<text x="585" y="493" text-anchor="middle" font-size="25" font-weight="700" fill="#102e58">Action chunk encoder</text>
+<text x="585" y="527" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">8 ordered × 7D actions</text>
+<rect x="796" y="439" width="348" height="118" rx="18" fill="#1459bf" stroke="#1459bf" stroke-width="2"/>
+<text x="970" y="493" text-anchor="middle" font-size="25" font-weight="700" fill="white">Transformer</text>
+<text x="970" y="527" text-anchor="middle" font-size="21" font-weight="400" fill="#e1efff">6 blocks  ·  384 wide  ·  6 heads</text>
+<rect x="1206" y="439" width="320" height="118" rx="18" fill="#fff" stroke="#a5c6f3" stroke-width="2"/>
+<text x="1366" y="493" text-anchor="middle" font-size="25" font-weight="700" fill="#102e58">Residual prediction</text>
+<text x="1366" y="527" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">Features at t + 8</text>
+<path d="M734 498h59" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M1144 498h59" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="193" y="182" text-anchor="middle" font-size="22" font-weight="700" fill="#1556ae">SHARED INPUT</text>
+<rect x="44" y="208" width="298" height="106" rx="18" fill="#fff" stroke="#a5c6f3" stroke-width="2"/>
+<text x="193" y="256" text-anchor="middle" font-size="25" font-weight="700" fill="#102e58">Three camera views</text>
+<text x="193" y="290" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">Current frame at t</text>
+<rect x="44" y="369" width="298" height="116" rx="18" fill="#1459bf" stroke="#1459bf" stroke-width="2"/>
+<text x="193" y="422" text-anchor="middle" font-size="25" font-weight="700" fill="white">Frozen DINOv2</text>
+<text x="193" y="456" text-anchor="middle" font-size="21" font-weight="400" fill="#e1efff">195 visual tokens</text>
+<path d="M193 314V366" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M342 427H374V349H970V306" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<path d="M374 427V603H970V560" fill="none" stroke="#4481da" stroke-width="3" marker-end="url(#arrow)"/>
+<text x="193" y="531" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">Precomputed features</text>
+<text x="193" y="561" text-anchor="middle" font-size="21" font-weight="400" fill="#36577f">3 × (1 global + 64 spatial)</text>
+<text x="44" y="665" text-anchor="start" font-size="22" font-weight="400" fill="#23486f">Each predictor combines visual features with the action, camera, source and position. It adds the predicted change to the current features.</text>
+<rect x="44" y="693" width="1512" height="51" rx="18" fill="#dbeafe" stroke="#dbeafe" stroke-width="2"/>
+<text x="800" y="726" text-anchor="middle" font-size="22" font-weight="700" fill="#114989">Planned experiments    /    Adaptive action conditioning    ·    State supervision    ·    Motion weighting    ·    Cross-level consistency</text>
+</g></svg>

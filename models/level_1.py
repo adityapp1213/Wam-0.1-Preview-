@@ -10,25 +10,25 @@ from .prediction_head import PredictionHead
 
 class Level1(nn.Module):
 
-    def __init__(self, stats):
+    def __init__(self, stats, width=320, depth=4, heads=5, chunk_width=160):
         super().__init__()
 
         self.level = 1
 
         #visual projection
-        self.visual = VisualProjection()
+        self.visual = VisualProjection(hidden_dim=width)
 
         #chunk encoder
-        self.action = ActionChunkEncoder()
+        self.action = ActionChunkEncoder(hidden_dim=chunk_width, output_dim=width, heads=heads)
 
         #conditioning
-        self.conditioning = Conditioning()
+        self.conditioning = Conditioning(hidden_dim=width)
 
         #transformer
-        self.backbone = TransformerBackbone()
+        self.backbone = TransformerBackbone(hidden_dim=width, heads=heads, depth=depth)
 
         #prediction head
-        self.head = PredictionHead()
+        self.head = PredictionHead(hidden_dim=width)
 
         #controller 
         controllers = stats["controllers"]
