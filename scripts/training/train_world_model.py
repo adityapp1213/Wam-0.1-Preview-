@@ -11,7 +11,13 @@ from torch.utils.data import DataLoader
 from scripts.common import DEFAULT_CONFIG, load_config, sha256_file, write_json
 from scripts.dataset.split_dataset import feature_root, read_json
 from .training_data import TrajectoryBatchSampler, WAMDataset
-from .world_models import WorldModel, prediction_error
+from .world_models import WorldModel
+from models.level_0 import Level0
+from models.level_1 import Level1
+from training.checkpoint import save_checkpoint, restore_checkpoint
+from training.losses import prediction_loss, rollout_loss
+from training.optimizer import build_optimizer, build_scheduler
+from training.sampler import MultiTrajectorySampler
 
 
 CHECKPOINT_SCHEMA = "wam-0.1-world-model-v1"
@@ -52,27 +58,24 @@ def model_loss(model, batch, rollout_weight):
     action = batch["action" if level == 0 else "action_chunk"]
     context = (batch["camera_ids"], batch["source_id"])
     prediction = model(*inputs(batch, level), action, *context)
-    loss = prediction_error(prediction, (batch["target_global"], batch["target_spatial"])).mean()
+    loss = prediction_loss(prediction, (batch["target_global"], batch["target_spatial"])).mean()
     if "rollout_actions" in batch:
         mask = batch["rollout_valid"]
-        rollout_loss = loss.new_zeros(())
+        errors = []
         for step in range(mask.shape[1]):
             prediction = model(*prediction, batch["rollout_actions"][:, step], *context)
             target = batch["rollout_global"][:, step], batch["rollout_spatial"][:, step]
-            rollout_loss += (prediction_error(prediction, target) * mask[:, step]).sum()
-        loss = loss + rollout_weight * rollout_loss / mask.sum().clamp_min(1)
+            errors.append(prediction_loss(prediction, target))
+        loss = loss + rollout_weight * rollout_loss(errors, mask)
     return loss
 
 
-def save_checkpoint(path, identity, model, optimizer, cursor):
-    temporary = path.with_suffix(".pt.partial")
-    torch.save({
-        "identity": identity,
-        "model": model.state_dict(),
-        "optimizer": optimizer.state_dict(),
-        "cursor": cursor.copy(),
-    }, temporary)
-    temporary.replace(path)
+def build_model(level, settings, stats, action_free, modular):
+    if modular and settings != {"width": 320, "depth": 4, "heads": 5, "chunk_width": 160}:
+        raise ValueError("Modular models require the default WAM architecture")
+    if modular and not action_free:
+        return Level0(stats) if level == 0 else Level1(stats)
+    return WorldModel(level, settings, stats, action_free)
 
 
 def train(args, config, directory):
@@ -82,19 +85,28 @@ def train(args, config, directory):
     level = args.level
     batch_size = args.batch_size or settings["batch_size"]
     rollout_steps = settings["rollout_steps"] if level == 0 else 1
-    dataset = WAMDataset(root, "train", level, context=True, rollout_steps=rollout_steps)
-    sampler = TrajectoryBatchSampler(dataset, batch_size, shuffle=True, seed=settings["seed"])
+    modular = args.schedule_steps is not None
+    dataset = WAMDataset(root, "train", level, cache_size=16 if modular else 4,
+                         context=True, rollout_steps=rollout_steps)
+    if modular:
+        sampler = MultiTrajectorySampler(dataset, batch_size, pool_size=16, seed=settings["seed"])
+    else:
+        sampler = TrajectoryBatchSampler(dataset, batch_size, shuffle=True, seed=settings["seed"])
     batches_per_epoch = len(sampler)
     device = choose_device()
     if args.require_cuda and device.type != "cuda":
         raise RuntimeError("The smoke test requires CUDA.")
     loader = DataLoader(dataset, batch_sampler=sampler, num_workers=0, pin_memory=device.type == "cuda")
     torch.manual_seed(settings["seed"])
-    model = WorldModel(level, settings["model"], action_stats, args.action_free).to(device)
+    model = build_model(level, settings["model"], action_stats, args.action_free, modular).to(device)
     model.train()
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=settings["learning_rate"], weight_decay=settings["weight_decay"],
-    )
+    scheduler = None
+    if modular:
+        optimizer = build_optimizer(model, settings["learning_rate"], settings["weight_decay"])
+        scheduler = build_scheduler(optimizer, args.schedule_steps)
+    else:
+        optimizer = torch.optim.AdamW(model.parameters(), lr=settings["learning_rate"],
+                                      weight_decay=settings["weight_decay"])
     identity = {
         "schema": CHECKPOINT_SCHEMA, "level": level, "action_free": args.action_free,
         "data": data_id, "model": settings["model"], "batch_size": batch_size,
@@ -102,16 +114,12 @@ def train(args, config, directory):
         "weight_decay": settings["weight_decay"], "rollout_steps": rollout_steps,
         "rollout_weight": settings["rollout_weight"],
     }
+    if modular:
+        identity.update(schedule_steps=args.schedule_steps, pool_size=16)
     checkpoint_path = directory / "latest.pt"
     cursor = {"steps": 0, "epoch": 0, "next_batch": 0, "samples": 0, "last_loss": None}
     if args.resume:
-        checkpoint = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
-        if checkpoint["identity"] != identity:
-            raise ValueError("Checkpoint configuration or training data differs from this run.")
-        model.load_state_dict(checkpoint["model"])
-        optimizer.load_state_dict(checkpoint["optimizer"])
-        cursor = checkpoint["cursor"]
-        del checkpoint
+        cursor = restore_checkpoint(checkpoint_path, identity, model, optimizer, scheduler)
         print(f"Resumed at step {cursor['steps']}, epoch {cursor['epoch']}, batch {cursor['next_batch']}")
     elif checkpoint_path.exists():
         raise FileExistsError("A checkpoint already exists. Pass --resume or choose a new run name.")
@@ -141,6 +149,9 @@ def train(args, config, directory):
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True)
             optimizer.step()
+            if scheduler is not None:
+                cursor["lr"] = optimizer.param_groups[0]["lr"]
+                scheduler.step()
 
             cursor["steps"] += 1
             cursor["next_batch"] += 1
@@ -152,11 +163,11 @@ def train(args, config, directory):
             step = cursor["steps"]
             if step == starting_step + 1 or step % args.log_every == 0 or step == args.steps:
                 print(f"step {step:,}/{args.steps:,} | loss {cursor['last_loss']:.6f}")
-            if step % args.checkpoint_every == 0:
-                save_checkpoint(checkpoint_path, identity, model, optimizer, cursor)
+            if step % args.checkpoint_every == 0 and step < args.steps:
+                save_checkpoint(checkpoint_path, identity, model, optimizer, cursor, scheduler)
             if step >= args.steps:
                 break
-    save_checkpoint(checkpoint_path, identity, model, optimizer, cursor)
+    save_checkpoint(checkpoint_path, identity, model, optimizer, cursor, scheduler)
     elapsed = perf_counter() - start
     write_json(directory / "training_report.json", {
         "level": level, "device": gpu_name, "parameters": parameters, "cursor": cursor,
@@ -175,6 +186,8 @@ def main():
     parser.add_argument("--steps", type=int, required=True, help="Total optimizer steps, including previous runs.")
     parser.add_argument("--run", required=True, help="Name for this experiment's output folder.")
     parser.add_argument("--batch-size", type=int)
+    parser.add_argument("--schedule-steps", type=int,
+                        help="Enable modular models and pooled sampling with this fixed cosine schedule length.")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--action-free", action="store_true", help="Train the action-free comparison model.")
     parser.add_argument("--checkpoint-every", type=int, default=250)
@@ -182,6 +195,8 @@ def main():
     parser.add_argument("--max-seconds", type=float, help="Time limit for this invocation.")
     parser.add_argument("--require-cuda", action="store_true")
     args = parser.parse_args()
+    if args.schedule_steps is not None and args.schedule_steps < max(2, args.steps):
+        parser.error("Schedule length must cover the requested steps and be at least two.")
     if (min(args.steps, args.checkpoint_every, args.log_every) < 1
             or (args.batch_size is not None and args.batch_size < 1)
             or (args.max_seconds is not None and args.max_seconds <= 0)):

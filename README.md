@@ -43,6 +43,26 @@ We're currently working on scaling the architecture to around 32 million paramet
 
 This release is called Preview because we want to understand how well this approach scales before investing in larger datasets, better simulations and more compute.
 
+## Running the checks
+
+Use Linux or WSL with a CUDA-enabled PyTorch environment. Run the commands from the project root.
+
+The embedding directory should contain the trajectory `.pt` files, `dataset_index.json`, `train_val_split.json` and `action_stats.json`. In `config.json`, set `encoding.output_dir` to that directory and `training.output_dir` to the checkpoint directory.
+
+Check the embedding paths, dataset split and action statistics.
+
+```bash
+python3 runpod_training/preflight.py /path/to/embeddings
+```
+
+Run a short GPU benchmark for both levels.
+
+```bash
+bash runpod_training/benchmark.sh config.json 50
+```
+
+This runs 50 training steps per level and saves both checkpoints under one timestamped directory. The default is 100 steps per level.
+
 ## Author
 
 Aditya Panigrahi  

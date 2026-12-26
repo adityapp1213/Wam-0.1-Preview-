@@ -11,10 +11,10 @@ from torch.utils.data import DataLoader
 from scripts.common import DEFAULT_CONFIG, load_config, write_json
 from scripts.dataset.split_dataset import feature_root, source_group
 from .train_world_model import (
-    CHECKPOINT_SCHEMA, choose_device, feature_identity, inputs, precision, to_device, training_root,
+    CHECKPOINT_SCHEMA, build_model, choose_device, feature_identity, inputs, precision, to_device, training_root,
 )
 from .training_data import CHUNK_LENGTH, TrajectoryBatchSampler, WAMDataset
-from .world_models import WorldModel, prediction_error
+from training.losses import prediction_loss as prediction_error
 
 
 def load_model(path, level, no_action, data_id, action_stats, device):
@@ -24,7 +24,7 @@ def load_model(path, level, no_action, data_id, action_stats, device):
             or identity["level"] != level or identity["action_free"] != no_action
             or not saved["cursor"]["steps"]):
         raise ValueError(f"Checkpoint is incompatible with this evaluation: {path}")
-    model = WorldModel(level, identity["model"], action_stats, no_action).to(device)
+    model = build_model(level, identity["model"], action_stats, no_action, "schedule_steps" in identity).to(device)
     model.load_state_dict(saved["model"])
     return model.eval(), saved["cursor"]["steps"]
 
