@@ -18,6 +18,8 @@ from models.level_1 import Level1
 from training.checkpoint import save_checkpoint, restore_checkpoint
 from training.losses import prediction_loss, rollout_loss
 from training.optimizer import build_optimizer, build_scheduler
+from training.state_loss import state_loss
+from training.consistency_loss import consistency_loss, rollout_endpoint
 from training.sampler import MultiTrajectorySampler
 
 
@@ -54,14 +56,24 @@ def inputs(batch, level):
     return batch[f"{prefix}_global"], batch[f"{prefix}_spatial"]
 
 
-def model_loss(model, batch, rollout_weight, motion_weight=0.0):
+def model_loss(model, batch, rollout_weight, motion_weight=0.0, *, state_weight=0.0,
+               lower=None, consistency_weight=0.0):
     level = model.level
     action = batch["action" if level == 0 else "action_chunk"]
     context = (batch["camera_ids"], batch["source_id"])
-    prediction = model(*inputs(batch, level), action, *context)
+    start = inputs(batch, level)
+    if state_weight:
+        prediction, joints = model(*start, action, *context, return_state=True)
+    else:
+        prediction = model(*start, action, *context)
     target = batch["target_global"], batch["target_spatial"]
     loss = prediction_loss(prediction, target, previous=inputs(batch, level)[1],
                            motion_weight=motion_weight).mean()
+    if state_weight:
+        loss = loss + state_weight * state_loss(joints, batch["joint_delta"], batch["joint_mask"])
+    if consistency_weight:
+        endpoint = rollout_endpoint(lower, start, action, context)
+        loss = loss + consistency_weight * consistency_loss(prediction, endpoint, target)
     if "rollout_actions" in batch:
         mask = batch["rollout_valid"]
         errors = []
@@ -79,7 +91,8 @@ def build_model(level, settings, stats, action_free, modular):
     if modular and not action_free:
         if level == 0:
             return Level0(stats, settings["width"], settings["depth"], settings["heads"],
-                          adaptive=settings.get("adaptive", False))
+                          adaptive=settings.get("adaptive", False),
+                          state_head=settings.get("state_head", False))
         return Level1(stats, **settings)
     return WorldModel(level, settings, stats, action_free)
 
@@ -93,11 +106,13 @@ def train(args, config, directory):
         settings = dict(settings, model=settings["scaled"][f"level_{level}"])
     if args.adaptive:
         settings = dict(settings, model=dict(settings["model"], adaptive=True))
+    if args.state_weight:
+        settings = dict(settings, model=dict(settings["model"], state_head=True))
     batch_size = args.batch_size or settings["batch_size"]
     rollout_steps = settings["rollout_steps"] if level == 0 else 1
     modular = args.schedule_steps is not None
     dataset = WAMDataset(root, "train", level, cache_size=16 if modular else 4,
-                         context=True, rollout_steps=rollout_steps)
+                         context=True, rollout_steps=rollout_steps, state_targets=bool(args.state_weight))
     if modular:
         sampler = MultiTrajectorySampler(dataset, batch_size, pool_size=16, seed=settings["seed"])
     else:
@@ -128,6 +143,20 @@ def train(args, config, directory):
         identity.update(schedule_steps=args.schedule_steps, pool_size=16)
     if args.motion_weight:
         identity["motion_weight"] = args.motion_weight
+    lower = None
+    if args.state_weight:
+        identity["state_weight"] = args.state_weight
+    if args.consistency_weight:
+        saved = torch.load(args.teacher, map_location="cpu", weights_only=True)
+        meta = saved["identity"]
+        if (meta["schema"] != CHECKPOINT_SCHEMA or meta["level"] != 0 or meta["action_free"]
+                or meta["data"] != data_id or saved["cursor"]["steps"] < 1):
+            raise ValueError("Expected a compatible Level 0 teacher")
+        lower = build_model(0, meta["model"], action_stats, False, "schedule_steps" in meta)
+        lower.load_state_dict(saved["model"])
+        lower.requires_grad_(False).eval().to(device)
+        del saved
+        identity.update(teacher_sha256=sha256_file(args.teacher), consistency_weight=args.consistency_weight)
     checkpoint_path = directory / "latest.pt"
     cursor = {"steps": 0, "epoch": 0, "next_batch": 0, "samples": 0, "last_loss": None}
     if args.resume:
@@ -155,7 +184,9 @@ def train(args, config, directory):
             batch = to_device(batch, device)
             optimizer.zero_grad(set_to_none=True)
             with precision(device):
-                loss = model_loss(model, batch, settings["rollout_weight"], args.motion_weight)
+                loss = model_loss(model, batch, settings["rollout_weight"], args.motion_weight,
+                                  state_weight=args.state_weight, lower=lower,
+                                  consistency_weight=args.consistency_weight)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Training produced a non-finite loss.")
             loss.backward()
@@ -210,7 +241,16 @@ def main():
     parser.add_argument("--adaptive", action="store_true", help="Condition each transformer block on the encoded action.")
     parser.add_argument("--motion-weight", type=float, default=0.0,
                         help="Weight spatial errors by recorded feature change (0 disables).")
+    parser.add_argument("--state-weight", type=float, default=0.0)
+    parser.add_argument("--consistency-weight", type=float, default=0.0)
+    parser.add_argument("--teacher", type=Path, help="Frozen Level 0 checkpoint for Level 1")
     args = parser.parse_args()
+    if any(not math.isfinite(w) or w < 0 for w in (args.state_weight, args.consistency_weight)):
+        parser.error("Auxiliary weights must be finite and nonnegative")
+    if (args.state_weight or args.consistency_weight) and (args.action_free or not args.schedule_steps):
+        parser.error("Auxiliary losses require --schedule-steps and actions")
+    if bool(args.teacher) != bool(args.consistency_weight) or (args.teacher and args.level != 1):
+        parser.error("Use --teacher and positive --consistency-weight together on Level 1")
     if not math.isfinite(args.motion_weight) or not 0 <= args.motion_weight <= 1:
         parser.error("--motion-weight must be between 0 and 1")
     if args.adaptive and (args.schedule_steps is None or args.action_free):

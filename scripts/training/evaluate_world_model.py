@@ -1,6 +1,7 @@
 """Compare a trained predictor against persistence, shuffled actions, and learned controls."""
 
 import argparse
+from training.consistency_loss import rollout_endpoint
 from training.diagnostics import prediction_metrics, action_metrics, ratios
 from bisect import bisect_right
 from collections import defaultdict
@@ -67,8 +68,17 @@ def evaluate(model, dataset, device, cap, action_free=None, lower=None):
         action = batch["action" if model.level == 0 else "action_chunk"]
         context = batch["camera_ids"], batch["source_id"]
         with precision(device):
-            predicted = model(*start, action, *context)
+            if "joint_delta" in batch:
+                predicted, joints = model(*start, action, *context, return_state=True)
+            else:
+                predicted = model(*start, action, *context)
             result = prediction_metrics(start, predicted, target)
+            if "joint_delta" in batch:
+                error = (joints.float() - batch["joint_delta"]).abs()
+                result["arm_mae_rad"] = error[:, :7].mean(1)
+                fingers = batch["joint_mask"][:, 7]
+                if fingers.any():
+                    result["finger_mae_m"] = error[fingers, 7:].mean(1)
             permuted = action.roll(1, dims=0)
             changed = (action != permuted).flatten(1).any(1)
             if changed.any():
@@ -81,9 +91,8 @@ def evaluate(model, dataset, device, cap, action_free=None, lower=None):
             if action_free is not None:
                 result["trained_action_free"] = prediction_error(action_free(*start, action, *context), target)
             if lower is not None:
-                chained = start
-                for step in range(CHUNK_LENGTH):
-                    chained = lower(*chained, action[:, step], *context)
+                chained = rollout_endpoint(lower, start, action, context)
+                result["endpoint_disagreement"] = prediction_error(predicted, chained)
                 result["eight_level0_steps"] = prediction_error(chained, target)
 
         for metric, errors in result.items():
@@ -128,7 +137,8 @@ def main():
         )
     if args.compare_rollout:
         lower, lower_steps = load_model(run / "level_0" / "latest.pt", 0, False, data_id, action_stats, device)
-    dataset = WAMDataset(root, "validation", args.level, context=True)
+    dataset = WAMDataset(root, "validation", args.level, context=True,
+                         state_targets=getattr(model, "state_head", None) is not None)
     report = evaluate(model, dataset, device, args.batches_per_source, free_model, lower)
     report.update(level=args.level, model_steps=steps, action_free_steps=free_steps, level0_steps=lower_steps,
                   batches_per_source=args.batches_per_source, data=data_id)

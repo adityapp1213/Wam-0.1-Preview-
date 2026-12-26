@@ -1,3 +1,4 @@
+from .state_head import StateHead
 import torch
 from torch import nn
 
@@ -10,7 +11,7 @@ from .prediction_head import PredictionHead
 
 class Level1(nn.Module):
 
-    def __init__(self, stats, width=320, depth=4, heads=5, chunk_width=160, adaptive=False):
+    def __init__(self, stats, width=320, depth=4, heads=5, chunk_width=160, adaptive=False, state_head=False):
         super().__init__()
 
         self.level = 1
@@ -51,7 +52,9 @@ class Level1(nn.Module):
             torch.tensor([row["scale"] for row in rows])
         )
 
-    def forward(self, global_features, spatial_features, action_chunk, camera_ids, source_ids):
+        self.state_head = StateHead(width) if state_head else None
+
+    def forward(self, global_features, spatial_features, action_chunk, camera_ids, source_ids, return_state=False):
         spatial = spatial_features.flatten(2, 3)
         global_tokens = global_features.unsqueeze(2)
         #combine
@@ -78,4 +81,8 @@ class Level1(nn.Module):
             spatial_features
         )
 
+        if return_state:
+            if self.state_head is None:
+                raise ValueError("State head disabled")
+            return (future_global, future_spatial), self.state_head(encoded)
         return future_global, future_spatial

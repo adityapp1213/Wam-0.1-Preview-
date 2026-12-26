@@ -6,6 +6,7 @@ from itertools import accumulate
 import random
 
 import torch
+from training.state_mapping import joint_target
 from torch.utils.data import Dataset, Sampler
 
 from scripts.common import sha256_file
@@ -21,7 +22,7 @@ CAMERAS = (
 
 
 class WAMDataset(Dataset):
-    def __init__(self, root, split, level, cache_size=4, *, context=False, rollout_steps=1):
+    def __init__(self, root, split, level, cache_size=4, *, context=False, rollout_steps=1, state_targets=False):
         if split not in ("train", "validation") or level not in (0, 1) or cache_size < 1:
             raise ValueError("Specify train or validation, level 0 or 1, and a positive cache size.")
         self.root = root
@@ -29,6 +30,7 @@ class WAMDataset(Dataset):
         self.cache_size = cache_size
         if rollout_steps < 1 or (level == 1 and rollout_steps != 1):
             raise ValueError("Only Level 0 supports multi-step training samples.")
+        self.state_targets = state_targets
         self.context = context
         self.rollout_steps = rollout_steps
         self.cache = OrderedDict()
@@ -89,6 +91,11 @@ class WAMDataset(Dataset):
         data = self._read_trajectory(row)
         global_features, spatial_features = data["global_features"], data["spatial_features"]
         context = self.contexts[trajectory_index] if self.context else {}
+        if self.state_targets:
+            task = row["trajectory"].split("/")[1]
+            first = sample if self.level == 0 else row["level_1_start_frames"][sample]
+            end = first + (1 if self.level == 0 else CHUNK_LENGTH)
+            context = {**context, **joint_target(data, task, first, end)}
         if self.level == 0:
             result = {
                 "input_global": global_features[sample],
