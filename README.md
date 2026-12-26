@@ -1,33 +1,49 @@
-# WAM-0.1 Training ^_^
+# WAM-0.1 ^_^
 
-This branch contains the code for training two world models on embeddings. The `encoding` branch contains the code that creates those embeddings from the raw dataset.
+WAM (World Action Model) is an experiment in learning robot dynamics using a hierarchical JEPA-based architecture.
 
-Level 0 : takes the current observation and one 7D Panda action and predicts the next observation in feature space. 
+The idea is to give a model an observation of its environment and a set of actions, and have it predict what happens next.
 
-Level 1 : uses a learned encoder for eight ordered actions and predicts the observation after the eighth action. 
+We built our own dataset using robosuite and RoboCasa, with over 300,000 transitions collected across 1,826 trajectories. Dataset: https://huggingface.co/datasets/atomctrl/wam-0.1
 
-## Guide
+## How it works
 
-Run these commands from the project root on Linux or WSL, with a CUDA-enabled PyTorch environment active.
+We use DINOv2 to encode observations from three different camera angles. These embeddings are then used to train two world models.
 
-The embedding folder should contain the trajectory `.pt` files, `dataset_index.json`, `train_val_split.json`, and `action_stats.json`. In `config.json`, set `encoding.output_dir` to that folder and `training.output_dir` to where you want to save checkpoints.
+**Level 0** takes a single action and predicts the next observation.
 
-Check the dataset before training:
+**Level 1** takes eight consecutive actions and predicts the observation at the end of that sequence.
 
-```bash
-python3 runpod_training/preflight.py /path/to/embeddings
-```
+Both models predict changes in the encoded representations. Together, they have approximately 11 million trainable parameters.
 
-Preflight checks that the listed embedding files exist, that every trajectory belongs to exactly one split, and that the index, split, and action statistics match.
+<img width="3960" height="512" alt="image" src="https://github.com/user-attachments/assets/62b8da0c-cb67-48ef-bdfb-557e30d1adbb" />
 
-Run a benchmark on both models:
 
-```bash
-bash runpod_training/benchmark.sh config.json 50
-```
+## Repository
 
-This runs 50 training steps per level and saves both checkpoints under one timestamped. Leave out `50` to use the default of 100 steps per level.
+- `models/` contains the individual components of both world models.
+- `training/` contains the losses, optimizer, sampler and checkpoint utilities.
+- `scripts/` contains the training and evaluation scripts.
+- `runpod_training/` contains the setup and benchmarking scripts.
 
-The models, trainer, and evaluator are in `scripts/training/`. 
+The `encoding` branch contains the code used to process and encode the dataset.
 
-The RunPod scripts are in `runpod_training/`.
+## Dataset
+
+The dataset is publicly available on Hugging Face.
+
+- [Hugging Face](https://huggingface.co/datasets/atomctrl/wam-0.1)
+- [Dataset documentation](https://www.atomctrl.com/research/wam-0-1-dataset)
+
+## Progress
+
+The dataset and encoding are complete. Both models have been implemented and tested locally. Full training and evaluation are still pending.
+
+We're currently working on scaling the architecture to around 32 million parameters and exploring better ways to incorporate actions and physical state information into the model.
+
+This release is called Preview because we want to understand how well this approach scales before investing in larger datasets, better simulations and more compute.
+
+## Author
+
+Aditya Panigrahi  
+[Atom Ctrl](https://atomctrl.com)
