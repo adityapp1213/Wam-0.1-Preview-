@@ -1,6 +1,7 @@
 """Train either world model on the frozen features and save resumable checkpoints."""
 
 import argparse
+import math
 import fcntl
 from pathlib import Path
 from time import perf_counter
@@ -53,19 +54,23 @@ def inputs(batch, level):
     return batch[f"{prefix}_global"], batch[f"{prefix}_spatial"]
 
 
-def model_loss(model, batch, rollout_weight):
+def model_loss(model, batch, rollout_weight, motion_weight=0.0):
     level = model.level
     action = batch["action" if level == 0 else "action_chunk"]
     context = (batch["camera_ids"], batch["source_id"])
     prediction = model(*inputs(batch, level), action, *context)
-    loss = prediction_loss(prediction, (batch["target_global"], batch["target_spatial"])).mean()
+    target = batch["target_global"], batch["target_spatial"]
+    loss = prediction_loss(prediction, target, previous=inputs(batch, level)[1],
+                           motion_weight=motion_weight).mean()
     if "rollout_actions" in batch:
         mask = batch["rollout_valid"]
         errors = []
         for step in range(mask.shape[1]):
             prediction = model(*prediction, batch["rollout_actions"][:, step], *context)
+            previous = target[1]
             target = batch["rollout_global"][:, step], batch["rollout_spatial"][:, step]
-            errors.append(prediction_loss(prediction, target))
+            errors.append(prediction_loss(prediction, target, previous=previous,
+                                          motion_weight=motion_weight))
         loss = loss + rollout_weight * rollout_loss(errors, mask)
     return loss
 
@@ -121,6 +126,8 @@ def train(args, config, directory):
     }
     if modular:
         identity.update(schedule_steps=args.schedule_steps, pool_size=16)
+    if args.motion_weight:
+        identity["motion_weight"] = args.motion_weight
     checkpoint_path = directory / "latest.pt"
     cursor = {"steps": 0, "epoch": 0, "next_batch": 0, "samples": 0, "last_loss": None}
     if args.resume:
@@ -148,7 +155,7 @@ def train(args, config, directory):
             batch = to_device(batch, device)
             optimizer.zero_grad(set_to_none=True)
             with precision(device):
-                loss = model_loss(model, batch, settings["rollout_weight"])
+                loss = model_loss(model, batch, settings["rollout_weight"], args.motion_weight)
             if not torch.isfinite(loss):
                 raise FloatingPointError("Training produced a non-finite loss.")
             loss.backward()
@@ -201,7 +208,11 @@ def main():
     parser.add_argument("--require-cuda", action="store_true")
     parser.add_argument("--scaled", action="store_true", help="Use the larger per-level model settings.")
     parser.add_argument("--adaptive", action="store_true", help="Condition each transformer block on the encoded action.")
+    parser.add_argument("--motion-weight", type=float, default=0.0,
+                        help="Weight spatial errors by recorded feature change (0 disables).")
     args = parser.parse_args()
+    if not math.isfinite(args.motion_weight) or not 0 <= args.motion_weight <= 1:
+        parser.error("--motion-weight must be between 0 and 1")
     if args.adaptive and (args.schedule_steps is None or args.action_free):
         parser.error("--adaptive requires --schedule-steps and an action-conditioned model")
     if args.scaled and args.schedule_steps is None:
