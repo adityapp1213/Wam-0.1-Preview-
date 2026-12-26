@@ -1,6 +1,7 @@
 """Compare a trained predictor against persistence, shuffled actions, and learned controls."""
 
 import argparse
+from training.diagnostics import prediction_metrics, action_metrics, ratios
 from bisect import bisect_right
 from collections import defaultdict
 from pathlib import Path
@@ -44,10 +45,12 @@ def evaluation_batches(dataset, cap):
 
 
 def metrics_table(accumulator):
-    return {
+    table = {
         metric: {"mean": total / count, "samples": count}
         for metric, (total, count) in accumulator.items() if count
     }
+    table.update(ratios(table))
+    return table
 
 
 @torch.inference_mode()
@@ -64,19 +67,17 @@ def evaluate(model, dataset, device, cap, action_free=None, lower=None):
         action = batch["action" if model.level == 0 else "action_chunk"]
         context = batch["camera_ids"], batch["source_id"]
         with precision(device):
-            result = {"unchanged": prediction_error(start, target)}
-            result["correct"] = prediction_error(model(*start, action, *context), target)
+            predicted = model(*start, action, *context)
+            result = prediction_metrics(start, predicted, target)
             permuted = action.roll(1, dims=0)
             changed = (action != permuted).flatten(1).any(1)
             if changed.any():
-                result["shuffled"] = prediction_error(model(*start, permuted, *context), target)[changed]
-                result["correct_on_shuffled_subset"] = result["correct"][changed]
+                result.update(action_metrics("shuffled", predicted, model(*start, permuted, *context), target, changed))
             if model.level == 1:
                 reverse = action.flip(1)
                 reordered = (action != reverse).flatten(1).any(1)
                 if reordered.any():
-                    result["reversed"] = prediction_error(model(*start, reverse, *context), target)[reordered]
-                    result["correct_on_reversed_subset"] = result["correct"][reordered]
+                    result.update(action_metrics("reversed", predicted, model(*start, reverse, *context), target, reordered))
             if action_free is not None:
                 result["trained_action_free"] = prediction_error(action_free(*start, action, *context), target)
             if lower is not None:
