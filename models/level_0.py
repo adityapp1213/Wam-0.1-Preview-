@@ -1,3 +1,4 @@
+from .state_head import StateHead
 import torch
 from torch import nn
 
@@ -10,25 +11,25 @@ from .prediction_head import PredictionHead
 
 class Level0(nn.Module):
 
-    def __init__(self, stats):
+    def __init__(self, stats, width=320, depth=4, heads=5, adaptive=False, state_head=False):
         super().__init__()
 
         self.level = 0
 
         # visual projection
-        self.visual = VisualProjection()
+        self.visual = VisualProjection(hidden_dim=width)
 
         #action encoder
-        self.action = ActionEncoder()
+        self.action = ActionEncoder(hidden_dim=width)
 
         #conditioning
-        self.conditioning = Conditioning()
+        self.conditioning = Conditioning(hidden_dim=width)
 
         #transformer
-        self.backbone = TransformerBackbone()
+        self.backbone = TransformerBackbone(hidden_dim=width, heads=heads, depth=depth, adaptive=adaptive)
 
         #prediction head
-        self.head = PredictionHead()
+        self.head = PredictionHead(hidden_dim=width)
         
         #controller 
         controllers = stats["controllers"]
@@ -51,8 +52,10 @@ class Level0(nn.Module):
             torch.tensor([row["scale"] for row in rows])
         )
 
+        self.state_head = StateHead(width) if state_head else None
+
     def forward(self, global_features, spatial_features,
-                action, camera_ids, source_ids):
+                action, camera_ids, source_ids, return_state=False):
 
         spatial = spatial_features.flatten(2, 3)
 
@@ -83,7 +86,7 @@ class Level0(nn.Module):
             source_ids
         )
 
-        encoded = self.backbone(tokens)
+        encoded = self.backbone(tokens, action)
 
         #predict
         future_global, future_spatial = self.head(
@@ -92,4 +95,8 @@ class Level0(nn.Module):
             spatial_features
         )
 
+        if return_state:
+            if self.state_head is None:
+                raise ValueError("State head disabled")
+            return (future_global, future_spatial), self.state_head(encoded)
         return future_global, future_spatial

@@ -35,6 +35,10 @@
   "training": {
     "output_dir": "/mnt/c/Users/adity/wam-0.1-features/training",
     "model": {"width": 320, "depth": 4, "heads": 5, "chunk_width": 160},
+    "scaled": {
+      "level_0": {"width": 512, "depth": 6, "heads": 8, "chunk_width": 160},
+      "level_1": {"width": 384, "depth": 6, "heads": 6, "chunk_width": 192}
+    },
     "batch_size": 8,
     "seed": 42,
     "learning_rate": 0.0003,

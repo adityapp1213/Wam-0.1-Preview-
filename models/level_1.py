@@ -1,3 +1,4 @@
+from .state_head import StateHead
 import torch
 from torch import nn
 
@@ -10,25 +11,25 @@ from .prediction_head import PredictionHead
 
 class Level1(nn.Module):
 
-    def __init__(self, stats):
+    def __init__(self, stats, width=320, depth=4, heads=5, chunk_width=160, adaptive=False, state_head=False):
         super().__init__()
 
         self.level = 1
 
         #visual projection
-        self.visual = VisualProjection()
+        self.visual = VisualProjection(hidden_dim=width)
 
         #chunk encoder
-        self.action = ActionChunkEncoder()
+        self.action = ActionChunkEncoder(hidden_dim=chunk_width, output_dim=width, heads=heads)
 
         #conditioning
-        self.conditioning = Conditioning()
+        self.conditioning = Conditioning(hidden_dim=width)
 
         #transformer
-        self.backbone = TransformerBackbone()
+        self.backbone = TransformerBackbone(hidden_dim=width, heads=heads, depth=depth, adaptive=adaptive)
 
         #prediction head
-        self.head = PredictionHead()
+        self.head = PredictionHead(hidden_dim=width)
 
         #controller 
         controllers = stats["controllers"]
@@ -51,7 +52,9 @@ class Level1(nn.Module):
             torch.tensor([row["scale"] for row in rows])
         )
 
-    def forward(self, global_features, spatial_features, action_chunk, camera_ids, source_ids):
+        self.state_head = StateHead(width) if state_head else None
+
+    def forward(self, global_features, spatial_features, action_chunk, camera_ids, source_ids, return_state=False):
         spatial = spatial_features.flatten(2, 3)
         global_tokens = global_features.unsqueeze(2)
         #combine
@@ -69,7 +72,7 @@ class Level1(nn.Module):
         tokens = self.conditioning(visual, macro_action, camera_ids, source_ids)
 
         # Transformer
-        encoded = self.backbone(tokens)
+        encoded = self.backbone(tokens, macro_action)
 
         # Prediction
         future_global, future_spatial = self.head(
@@ -78,4 +81,8 @@ class Level1(nn.Module):
             spatial_features
         )
 
+        if return_state:
+            if self.state_head is None:
+                raise ValueError("State head disabled")
+            return (future_global, future_spatial), self.state_head(encoded)
         return future_global, future_spatial
